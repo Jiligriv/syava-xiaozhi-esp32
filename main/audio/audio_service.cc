@@ -1,6 +1,8 @@
 #include "audio_service.h"
 #include <esp_log.h>
 #include <cstring>
+#include <esp_timer.h>
+#include "boards/lc-s3-wifi-1.54tft/radio_player.h"
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
     (esp_ae_rate_cvt_cfg_t) {                                                                \
@@ -193,6 +195,7 @@ void AudioService::Stop() {
 }
 
 bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples) {
+    
     if (!codec_->input_enabled()) {
         esp_timer_stop(audio_power_timer_);
         esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
@@ -235,6 +238,39 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     }
     audio_debugger_->Feed(data);
 #endif
+    if (IsWakeWordRunning() && !RadioPlayer::GetInstance().IsPlaying() && !data.empty()) {
+
+        static int64_t s_last_clap_ms = 0;
+        static int64_t s_clap_cooldown_ms = 0;
+        int32_t peak = 0;
+        int64_t sum_abs = 0;
+        for (int16_t sample : data) {
+            int32_t v = sample < 0 ? -static_cast<int32_t>(sample) : sample;
+            if (v > peak) {
+                peak = v;
+            }
+            sum_abs += v;
+        }
+        const int32_t avg = static_cast<int32_t>(sum_abs / static_cast<int64_t>(data.size()));
+        const int64_t now_ms = esp_timer_get_time() / 1000;
+
+        const bool is_clap = (peak > 9500) && (peak > avg * 3);
+        if (now_ms >= s_clap_cooldown_ms && is_clap && (now_ms - s_last_clap_ms) >= 140) {
+            const int64_t gap = now_ms - s_last_clap_ms;
+            s_last_clap_ms = now_ms;
+            ESP_LOGI("Clap", "hit peak=%ld avg=%ld gap=%lld",
+                     static_cast<long>(peak), static_cast<long>(avg), static_cast<long long>(gap));
+            if (gap >= 140 && gap <= 800) {
+                s_last_clap_ms = 0;
+                s_clap_cooldown_ms = now_ms + 3000;
+                ESP_LOGI("Clap", "Double clap detected (gap=%lld ms)", static_cast<long long>(gap));
+                if (callbacks_.on_wake_word_detected) {
+                    callbacks_.on_wake_word_detected("clap");
+                }
+            }
+        }
+    }
+
 
     return true;
 }

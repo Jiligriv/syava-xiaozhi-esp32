@@ -1,4 +1,5 @@
 #include "application.h"
+#include "reminders.h"
 #include "assets/lang_config.h"
 #include "button.h"
 #include "codecs/es8311_audio_codec.h"
@@ -7,6 +8,14 @@
 #include "led/single_led.h"
 #include "system_reset.h"
 #include "wifi_board.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include "radio_player.h"
+#include <cmath>
+#include <esp_random.h>
+#include <lvgl.h>
+#include <nvs.h>
+#include "mcp_server.h"
 
 #include <driver/i2c_master.h>
 #include <driver/spi_common.h>
@@ -31,6 +40,10 @@ private:
     Display* display_;
     esp_lcd_panel_io_handle_t panel_io = nullptr;
     esp_lcd_panel_handle_t panel = nullptr;
+    bool stars_enabled_ = true;
+    std::vector<lv_obj_t*> star_objs_;
+    lv_timer_t* star_timer_ = nullptr;
+
 
     // 电源管理初始化
     void InitializePowerManager() {
@@ -96,6 +109,7 @@ private:
     // 按钮初始化
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
+            ReminderManager::GetInstance().AcknowledgePending();
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting &&
                 !WifiManager::GetInstance().IsConnected()) {
@@ -175,6 +189,193 @@ private:
                                      DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
 
+    void InitializeTools() {
+        auto& reminders = ReminderManager::GetInstance();
+        reminders.Initialize([this](const ReminderItem& item) {
+            Application::GetInstance().Schedule([this, item]() {
+                RadioPlayer::GetInstance().PauseForReminder();
+                if (power_save_timer_ != nullptr) {
+                    power_save_timer_->WakeUp();
+                }
+                if (auto* codec = GetAudioCodec()) {
+                    if (codec->output_volume() < 75) {
+                        codec->SetOutputVolume(75);
+                    }
+                }
+                auto& app = Application::GetInstance();
+                app.PlaySound(Lang::Sounds::OGG_POPUP);
+                if (auto* display = GetDisplay()) {
+                    display->SetEmotion("surprised");
+                    display->SetChatMessage("system", item.text.c_str());
+                }
+                app.SpeakText("reminder");
+            });
+        });
+        reminders.RegisterMcpTools();
+        RadioPlayer::GetInstance().RegisterMcpTools();
+
+        McpServer::GetInstance().AddTool(
+            "self.screen.stars",
+            "Show or hide animated star border around the screen edges.",
+            PropertyList({
+                Property("enabled", kPropertyTypeBoolean),
+            }),
+            [this](const PropertyList& props) -> ReturnValue {
+                const bool enabled = props["enabled"].value<bool>();
+                Application::GetInstance().Schedule([this, enabled]() {
+                    SetStarsEnabled(enabled);
+                });
+                return std::string(enabled ? "Star border enabled." : "Star border disabled.");
+            });
+        
+    }
+
+    static bool LoadStarsEnabled() {
+        nvs_handle_t handle = 0;
+        if (nvs_open("ui_prefs", NVS_READONLY, &handle) != ESP_OK) {
+            return true;
+        }
+        uint8_t val = 1;
+        nvs_get_u8(handle, "stars_en", &val);
+        nvs_close(handle);
+        return val != 0;
+    }
+
+    static void SaveStarsEnabled(bool enabled) {
+        nvs_handle_t handle = 0;
+        if (nvs_open("ui_prefs", NVS_READWRITE, &handle) == ESP_OK) {
+            nvs_set_u8(handle, "stars_en", enabled ? 1 : 0);
+            nvs_commit(handle);
+            nvs_close(handle);
+        }
+    }
+
+    void SetStarsEnabled(bool enabled) {
+        auto* display = GetDisplay();
+        if (display == nullptr) {
+            return;
+        }
+        SaveStarsEnabled(enabled);
+        stars_enabled_ = enabled;
+        DisplayLockGuard lock(display);
+        for (lv_obj_t* dot : star_objs_) {
+            if (dot == nullptr) {
+                continue;
+            }
+            if (enabled) {
+                lv_obj_remove_flag(dot, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (star_timer_ != nullptr) {
+            if (enabled) {
+                lv_timer_resume(star_timer_);
+            } else {
+                lv_timer_pause(star_timer_);
+            }
+        }
+    }
+
+    void StartStarfieldBackground() {
+        auto* display = GetDisplay();
+        if (display == nullptr) {
+            return;
+        }
+        struct Star {
+            lv_obj_t* obj = nullptr;
+            float phase = 0.0f;
+            float speed = 0.08f;
+            bool respawned = false;
+        };
+        static std::vector<Star> s_stars;
+        DisplayLockGuard lock(display);
+        lv_obj_t* layer = lv_layer_top();
+        if (layer == nullptr || !s_stars.empty()) {
+            return;
+        }
+
+        static auto random_border_pos = [](lv_coord_t& x, lv_coord_t& y) {
+            constexpr int kMargin = 24;
+            constexpr int kMax = 236;
+            const uint32_t side = esp_random() % 4;
+            if (side == 0) {
+                x = static_cast<lv_coord_t>(esp_random() % kMax);
+                y = static_cast<lv_coord_t>(esp_random() % kMargin);
+            } else if (side == 1) {
+                x = static_cast<lv_coord_t>(esp_random() % kMax);
+                y = static_cast<lv_coord_t>(kMax - kMargin + (esp_random() % kMargin));
+            } else if (side == 2) {
+                x = static_cast<lv_coord_t>(esp_random() % kMargin);
+                y = static_cast<lv_coord_t>(esp_random() % kMax);
+            } else {
+                x = static_cast<lv_coord_t>(kMax - kMargin + (esp_random() % kMargin));
+                y = static_cast<lv_coord_t>(esp_random() % kMax);
+            }
+        };
+
+        const lv_color_t palette[] = {
+            lv_color_hex(0xE53935),  // красный
+            lv_color_hex(0x1E88E5),  // синий
+            lv_color_hex(0xFB8C00),  // оранжевый
+        };
+
+        stars_enabled_ = LoadStarsEnabled();
+        s_stars.reserve(24);
+        star_objs_.reserve(24);
+        for (int i = 0; i < 24; ++i) {
+            lv_obj_t* dot = lv_obj_create(layer);
+            lv_obj_remove_style_all(dot);
+            const int sz = (i % 4 == 0) ? 4 : 3;
+            lv_obj_set_size(dot, sz, sz);
+            lv_coord_t x = 0;
+            lv_coord_t y = 0;
+            random_border_pos(x, y);
+            lv_obj_set_pos(dot, x, y);
+            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(dot, palette[i % 3], 0);
+            lv_obj_set_style_bg_opa(dot, LV_OPA_50, 0);
+            lv_obj_remove_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+            if (!stars_enabled_) {
+                lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+            }
+
+            Star st;
+            st.obj = dot;
+            st.phase = static_cast<float>(esp_random() % 628) / 100.0f;
+            st.speed = 0.06f + static_cast<float>(esp_random() % 10) * 0.015f;
+            s_stars.push_back(st);
+            star_objs_.push_back(dot);
+        }
+
+        star_timer_ = lv_timer_create(
+            [](lv_timer_t*) {
+                for (auto& st : s_stars) {
+                    if (st.obj == nullptr) {
+                        continue;
+                    }
+                    st.phase += st.speed;
+                    const float wave = 0.5f + 0.5f * std::sin(st.phase);
+                    if (wave < 0.06f && !st.respawned) {
+                        lv_coord_t x = 0;
+                        lv_coord_t y = 0;
+                        random_border_pos(x, y);
+                        lv_obj_set_pos(st.obj, x, y);
+                        st.respawned = true;
+                    } else if (wave > 0.25f) {
+                        st.respawned = false;
+                    }
+                    const lv_opa_t opa = static_cast<lv_opa_t>(10 + wave * 235.0f);
+                    lv_obj_set_style_bg_opa(st.obj, opa, 0);
+                }
+            },
+            90, nullptr);
+        if (!stars_enabled_ && star_timer_ != nullptr) {
+            lv_timer_pause(star_timer_);
+        }
+    }
+
 public:
     // 构造函数
     lc_s3_wifi_1_54tft()
@@ -186,7 +387,9 @@ public:
         InitializeI2c();
         InitializeSpi();
         InitializeDisplay();
+        StartStarfieldBackground();
         InitializeButtons();
+        InitializeTools();
         GetBacklight()->RestoreBrightness();
     }
 
