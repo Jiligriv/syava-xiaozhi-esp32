@@ -1,4 +1,6 @@
 # Syava — кастомная прошивка на базе `78/xiaozhi-esp32` (`lc-s3-wifi-1.54tft`)
+<img width="770" height="777" alt="image" src="https://github.com/user-attachments/assets/b2abe819-7722-4b88-96c2-c477bc7b1f05" />
+
 
 Сборка голосового ассистента на базе `78/xiaozhi-esp32` под плату **`lc-s3-wifi-1.54tft`** (ESP32-S3, 16 МБ Flash, дисплей 1.54" ST7789 `240×240`, аудиокодек ES8311) с использованием **`ESP-IDF v6.1.1`**.
 
