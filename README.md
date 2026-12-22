@@ -25,6 +25,9 @@
   - включение/выключение по голосу с сохранением в NVS (`ui_prefs` / `stars_en`) и паузой LVGL-таймера при выключении.
 - **Защита от самоперебивания во время речи** (`main/application.cc`):
   - в состоянии `kDeviceStateSpeaking` (при `listening_mode_ != kListeningModeRealtime`) детектор wake word отключается, чтобы собственный голос из динамика не обрывал длинные фразы.
+ 
+    [![Обзор прошивки Syava на YouTube](https://ytimg.com)](https://youtube.com/shorts/DXVnn5Uj0bc)
+
 
 ## Затронутые файлы
 
