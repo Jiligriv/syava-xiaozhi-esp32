@@ -26,7 +26,8 @@
 - **Защита от самоперебивания во время речи** (`main/application.cc`):
   - в состоянии `kDeviceStateSpeaking` (при `listening_mode_ != kListeningModeRealtime`) детектор wake word отключается, чтобы собственный голос из динамика не обрывал длинные фразы.
  
-    [![Обзор прошивки Syava на YouTube](https://ytimg.com)](https://youtube.com/shorts/DXVnn5Uj0bc)
+   [![Обзор прошивки Syava на YouTube](https://ytimg.com)](https://youtube.com/shorts/DXVnn5Uj0bc)
+
 
 
 ## Затронутые файлы
