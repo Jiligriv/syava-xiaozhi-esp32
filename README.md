@@ -89,8 +89,6 @@ python "$env:IDF_PATH\tools\idf.py" build
 python -m esptool --chip esp32s3 -p COM7 -b 460800 --before default-reset --after hard-reset read-flash 0x0 0x1000000 backup_16MB.bin
 ```
 
-> Не загружайте `backup_16MB.bin` в публичный репозиторий — в нём хранится раздел NVS с настройками Wi-Fi, токенами и напоминаниями.
-
 ### Прошивка
 
 Полная запись всех разделов (при первой установке или смене разметки):
@@ -116,6 +114,28 @@ python -m esptool --chip esp32s3 -p COM7 -b 460800 --before default-reset --afte
 ```powershell
 python "$env:IDF_PATH\tools\idf.py" -p COM7 monitor
 ```
+
+## Быстрая установка готовой прошивки (`v1.0`)
+
+Если не хотите настраивать ESP-IDF и собирать проект из исходников, скачайте готовые файлы из раздела **[Releases]([https://github.com](https://github.com/Jiligriv/syava-xiaozhi-esp32/releases/tag/v1.0)**:
+
+- **`syava_full_16MB_v1.0.bin`** — полный образ на 16 МБ (загрузчик, таблица разделов, прошивка и пакет `assets` с голосовой активацией). Личные настройки Wi-Fi и токены в образ не включены.
+- **`xiaozhi.bin`** — только раздел приложения (для обновления уже прошитой платы без перезаписи `assets` и NVS).
+
+### Прошивка полного образа одной командой (`0x0`)
+
+Подключите плату к ПК (замените `COM7` на свой порт при необходимости) и выполните:
+
+```powershell
+python -m esptool --chip esp32s3 -p COM7 -b 460800 --before default-reset --after hard-reset write-flash --flash-mode dio --flash-size 16MB --flash-freq 80m 0x0 syava_full_16MB_v1.0.bin
+```
+
+### Обновление только приложения (`0x20000`)
+
+```powershell
+python -m esptool --chip esp32s3 -p COM7 -b 460800 --before default-reset --after hard-reset write-flash --flash-mode dio --flash-size 16MB --flash-freq 80m 0x20000 xiaozhi.bin
+```
+
 
 ## Основа и лицензия
 
